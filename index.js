@@ -1,5 +1,5 @@
 /*
- * spade-fs v2.3.0 — plugin de SERVIDOR do SillyTavern, feito pro Spade v8.
+ * spade-fs v2.3.1 — plugin de SERVIDOR do SillyTavern, feito pro Spade v8.
  *
  * O navegador não escreve no disco sozinho. Este plugin é a ponte: guarda a
  * Biblioteca (arquivos inteiros, metadados, notas), a memória em gavetas, a
@@ -34,7 +34,7 @@ const fs = require('fs/promises');
 const path = require('path');
 const crypto = require('crypto');
 
-const VERSAO = '2.3.0';
+const VERSAO = '2.3.1';
 
 // Variáveis de ambiente existem só pra teste automatizado (rodar em pasta
 // temporária sem encostar nos dados reais). No uso normal ficam vazias.
@@ -71,6 +71,18 @@ const BACKUPS_DIR = process.env.SPADE_BACKUPS_DIR
     : RAIZ_FORA
       ? path.join(RAIZ_FORA, '_spade_backups')
       : BACKUPS_ANTIGO;
+// Rótulos públicos das pastas (GET /saude): relativos/genéricos, nunca o caminho
+// absoluto — ele expõe o nome de usuário da máquina em prints/logs.
+const PASTA_DADOS_PUBLICA = process.env.SPADE_DADOS_DIR
+    ? '[custom location]'
+    : RAIZ_FORA
+      ? 'data/_spade-fs/_dados'
+      : 'spade-fs/_dados';
+const PASTA_BACKUPS_PUBLICA = process.env.SPADE_BACKUPS_DIR
+    ? '[custom location]'
+    : RAIZ_FORA
+      ? 'data/_spade-fs/_spade_backups'
+      : 'spade-fs/_spade_backups';
 const TETO_BYTES = Math.round(Number(process.env.SPADE_TAMANHO_MAX_MB || 5) * 1024 * 1024); // por arquivo; o maior arquivo real hoje tem ~70 KB
 const MAX_BACKUPS_POR_CHAVE = 20;
 const NOMES_MEMORIA = ['rp', 'espaco', 'conexoes', 'relogio'];
@@ -93,12 +105,12 @@ class ErroApp extends Error {
 // fora de [a-z0-9] por "-", então "../x", "/etc/passwd" e "a\\b" viram nomes
 // inofensivos — e vazio (ou só símbolos) é RECUSADO em vez de virar "".
 function slugSeguro(valor, rotulo) {
-    if (typeof valor !== 'string' || !valor.trim()) throw new ErroApp((rotulo || 'nome') + ' vazio ou inválido.');
+    if (typeof valor !== 'string' || !valor.trim()) throw new ErroApp((rotulo || 'name') + ' is empty or invalid.');
     // Nome nenhum legítimo (personagem, chat, id) tem barra, contrabarra ou byte nulo, e "." / ".." são
     // tentativa de caminho. Em vez de só "limpar" isso pra um nome inofensivo, RECUSA — assim uma tentativa
     // de escapar da pasta aparece como erro e não passa em silêncio.
     if (/[\\/\0]/.test(valor) || valor.trim() === '.' || valor.trim() === '..')
-        throw new ErroApp((rotulo || 'nome') + ' com caminho ou ".." — recusado.');
+        throw new ErroApp((rotulo || 'name') + ' contains a path or ".." - rejected.');
     const limpo = valor
         .trim()
         .toLowerCase()
@@ -106,8 +118,8 @@ function slugSeguro(valor, rotulo) {
         .replace(/[\u0300-\u036f]/g, '')
         .replace(/[^a-z0-9]+/g, '-')
         .replace(/^-+|-+$/g, '');
-    if (!limpo) throw new ErroApp((rotulo || 'nome') + ' fica vazio depois de limpar — use letras ou números.');
-    if (limpo.length > 160) throw new ErroApp((rotulo || 'nome') + ' é comprido demais (máx. 160 caracteres).');
+    if (!limpo) throw new ErroApp((rotulo || 'name') + ' is empty after cleanup - use letters or numbers.');
+    if (limpo.length > 160) throw new ErroApp((rotulo || 'name') + ' is too long (max. 160 characters).');
     return limpo;
 }
 function extensaoSegura(valor) {
@@ -123,27 +135,27 @@ function extensaoSegura(valor) {
 function dentroDe(base, alvo) {
     const rel = path.relative(base, alvo);
     if (!rel || rel.startsWith('..') || path.isAbsolute(rel))
-        throw new ErroApp('caminho fora da pasta de dados — recusado.');
+        throw new ErroApp('path is outside the data folder - rejected.');
     return alvo;
 }
 function caminhoDados(...partes) {
     return dentroDe(DADOS_DIR, path.join(DADOS_DIR, ...partes));
 }
-const dirBiblioteca = (personagem) => caminhoDados('biblioteca', slugSeguro(personagem, 'personagem'));
+const dirBiblioteca = (personagem) => caminhoDados('biblioteca', slugSeguro(personagem, 'character'));
 const dirArquivo = (personagem, id) =>
-    path.join(dirBiblioteca(personagem), 'arquivos', slugSeguro(id, 'id do arquivo'));
+    path.join(dirBiblioteca(personagem), 'arquivos', slugSeguro(id, 'file id'));
 function caminhoMemoria(personagem, chatId, nome) {
     if (!NOMES_MEMORIA.includes(nome))
-        throw new ErroApp('nome de memória inválido (use rp, espaco, conexoes ou relogio).');
-    const base = ['memoria', slugSeguro(personagem, 'personagem')];
+        throw new ErroApp('invalid memory name (use rp, espaco, conexoes, or relogio).');
+    const base = ['memoria', slugSeguro(personagem, 'character')];
     // conexões valem pro personagem inteiro (ligam conversas), não pra um chat só
     if (nome !== 'conexoes') base.push(slugSeguro(chatId, 'chatId'));
     return caminhoDados(...base, nome + '.json');
 }
 // 2.2.0 — "estado": conversas do Espaço (e o que mais a extensão quiser espelhar no disco). Um JSON por nome.
 const caminhoEstado = (personagem, nome) =>
-    caminhoDados('estado', slugSeguro(personagem, 'personagem'), slugSeguro(nome, 'nome do estado') + '.json');
-const caminhoDescricao = (personagem) => caminhoDados('descricao', slugSeguro(personagem, 'personagem') + '.json');
+    caminhoDados('estado', slugSeguro(personagem, 'character'), slugSeguro(nome, 'state name') + '.json');
+const caminhoDescricao = (personagem) => caminhoDados('descricao', slugSeguro(personagem, 'character') + '.json');
 
 // ====================================
 // LEITURA / ESCRITA — atômica, com versão e backup
@@ -167,7 +179,7 @@ async function lerJson(caminho) {
     try {
         valor = JSON.parse(lido.texto);
     } catch (_) {
-        throw new ErroApp('arquivo guardado não é um JSON válido (não vou mexer nele).', 500);
+        throw new ErroApp('the stored file is not valid JSON (it was left untouched).', 500);
     }
     return { valor, versao: lido.versao, atualizadoEm: lido.atualizadoEm };
 }
@@ -225,13 +237,13 @@ async function podarBackups(chave) {
 //     checagem (só o próprio plugin usa, nunca vem do navegador).
 async function gravar({ chave, caminho, texto, ifVersion, forcar = false, tetoBytes = TETO_BYTES }) {
     if (Buffer.byteLength(texto, 'utf8') > tetoBytes) {
-        throw new ErroApp('conteúdo maior que o teto de ' + tetoBytes / 1024 / 1024 + ' MB — recusado.', 413);
+        throw new ErroApp('content exceeds the ' + tetoBytes / 1024 / 1024 + ' MB limit - rejected.', 413);
     }
     return comTrava(caminho, async () => {
         const existente = await lerTexto(caminho);
         if (existente && !forcar) {
             if (ifVersion == null)
-                throw new ErroApp('o arquivo já existe: envie ifVersion (a versão que você leu).', 409, {
+                throw new ErroApp('the file already exists: send ifVersion (the version you read).', 409, {
                     conflito: true,
                     atual: {
                         conteudo: tentarJson(existente.texto),
@@ -240,7 +252,7 @@ async function gravar({ chave, caminho, texto, ifVersion, forcar = false, tetoBy
                     },
                 });
             if (ifVersion !== existente.versao)
-                throw new ErroApp('o arquivo mudou depois que você leu (outra aba?) — nada foi escrito.', 409, {
+                throw new ErroApp('the file changed after you read it (another tab?) - nothing was written.', 409, {
                     conflito: true,
                     atual: {
                         conteudo: tentarJson(existente.texto),
@@ -271,7 +283,7 @@ function tentarJson(texto) {
 }
 
 async function gravarJson({ chave, caminho, valor, ifVersion, forcar, tetoBytes }) {
-    if (valor === undefined) throw new ErroApp('conteúdo ausente — recusado.');
+    if (valor === undefined) throw new ErroApp('missing content - rejected.');
     return gravar({ chave, caminho, texto: JSON.stringify(valor), ifVersion, forcar, tetoBytes });
 }
 
@@ -307,10 +319,10 @@ async function verificarCopia(origem, destino) {
         if (e.isSymbolicLink()) continue;
         const st = await fs.stat(b).catch(() => null);
         if (e.isDirectory()) {
-            if (!st?.isDirectory()) throw new Error('backup incompleto: falta pasta ' + e.name);
+            if (!st?.isDirectory()) throw new Error('incomplete backup: a folder is missing');
             await verificarCopia(a, b);
         } else if (e.isFile() && (!st?.isFile() || !(await mesmoArquivo(a, b)))) {
-            throw new Error('backup incompleto: arquivo diferente ' + e.name);
+            throw new Error('incomplete backup: a file differs');
         }
     }
 }
@@ -365,7 +377,7 @@ async function conciliarArvore(origem, destino, nomeOrigem, resultado, rel = '')
         const src = path.join(origem, proximo), dst = path.join(destino, proximo);
         if (ent.isDirectory()) {
             if ((await fs.stat(dst).catch(() => null))?.isFile()) {
-                resultado.conflitos.push(nomeOrigem + '/' + proximo + ' (tipo diferente)');
+                resultado.conflitos.push(nomeOrigem + ' (different type)');
                 continue;
             }
             await conciliarArvore(origem, destino, nomeOrigem, resultado, proximo);
@@ -380,7 +392,7 @@ async function conciliarArvore(origem, destino, nomeOrigem, resultado, rel = '')
             const tmp = dst + '.migrando-' + process.pid + '-' + crypto.randomBytes(3).toString('hex');
             try { await fs.copyFile(src, tmp); await fs.rename(tmp, dst); }
             catch (e) { await fs.unlink(tmp).catch(() => {}); throw e; }
-            if (!(await mesmoArquivo(src, dst))) throw new Error('verificação da cópia falhou: ' + proximo);
+            if (!(await mesmoArquivo(src, dst))) throw new Error('copy verification failed');
             resultado.copiados++;
         } else if (existe.isFile() && await mesmoArquivo(src, dst)) {
             resultado.identicos++;
@@ -389,11 +401,11 @@ async function conciliarArvore(origem, destino, nomeOrigem, resultado, rel = '')
             // Os dois lados permanecem preservados; o usuário decide depois.
             const sha = crypto.createHash('sha256').update(await fs.readFile(src)).digest('hex').slice(0, 16);
             const seguro = path.join(BACKUPS_DIR, 'migracao-conflitos', nomeOrigem, proximo + '.' + sha + '.bak');
-            if (!dentroOuIgual(BACKUPS_DIR, seguro)) throw new Error('destino de conflito inválido');
+            if (!dentroOuIgual(BACKUPS_DIR, seguro)) throw new Error('invalid conflict destination');
             await garantirDir(path.dirname(seguro));
             if (!(await fs.stat(seguro).catch(() => null))) await fs.copyFile(src, seguro);
-            if (!(await mesmoArquivo(src, seguro))) throw new Error('verificação de conflito falhou: ' + proximo);
-            resultado.conflitos.push(nomeOrigem + '/' + proximo);
+            if (!(await mesmoArquivo(src, seguro))) throw new Error('conflict verification failed');
+            resultado.conflitos.push(nomeOrigem);
         }
     }
 }
@@ -414,7 +426,7 @@ async function migrarPastaAntiga() {
                 }
             }
         }
-        if (!fontes.length) { r.motivo = 'nenhuma pasta antiga para reconciliar'; return r; }
+        if (!fontes.length) { r.motivo = 'no legacy folder to reconcile'; return r; }
         await garantirDir(BACKUPS_DIR);
         const atual = await fs.stat(DADOS_DIR).catch(() => null);
         if (atual?.isDirectory()) {
@@ -432,15 +444,15 @@ async function migrarPastaAntiga() {
         for (const f of fontes) {
             const antes = r.copiados;
             await conciliarArvore(f.src, f.dst, f.nome, r);
-            r.origens.push({ origem: f.nome, caminho: f.src, copiados: r.copiados - antes });
+            r.origens.push({ origem: f.nome, copiados: r.copiados - antes });
         }
         r.arquivos = r.copiados;
         r.feita = r.copiados > 0 || r.conflitos.length > 0;
-        r.motivo = r.conflitos.length ? 'há conflitos preservados em _spade_backups/migracao-conflitos; confira antes de concluir' : 'conciliação verificada, origens preservadas';
+        r.motivo = r.conflitos.length ? 'conflicts were preserved in _spade_backups/migracao-conflitos; review them before finishing' : 'reconciliation verified; source folders were preserved';
         return r;
     } catch (e) {
-        console.error('[spade-fs] migração interrompida, sem apagar as origens:', e && e.message);
-        r.motivo = 'falhou: ' + (e && e.message);
+        console.error('[spade-fs] migration stopped; source folders were not deleted:', (e && (e.code || e.name)) || 'unknown error');
+        r.motivo = 'failed: ' + ((e && (e.code || e.name)) || 'unknown error');
         r.falhou = true;
         return r;
     }
@@ -473,7 +485,7 @@ async function procurarBackupsPublicos() {
             const alvo = path.join(base, nome, '_spade_backups');
             try {
                 if ((await fs.stat(alvo)).isDirectory())
-                    candidatos.push(path.relative(raiz, alvo).split(path.sep).join('/'));
+                    candidatos.push(path.relative(raiz, alvo).split(path.sep).join('/').replace(/^data\/[^/]+\//, 'data/<user>/'));
             } catch (_) {
                 /* não existe */
             }
@@ -492,7 +504,7 @@ function rota(fn) {
             res.json(Object.assign({ ok: true }, await fn(corpo)));
         } catch (e) {
             const status = e instanceof ErroApp ? e.status : 500;
-            if (!(e instanceof ErroApp)) console.error('[spade-fs] erro interno:', e.code || e.name); // sem mensagem: pode conter caminho/conteúdo
+            if (!(e instanceof ErroApp)) console.error('[spade-fs] internal error:', e.code || e.name); // sem mensagem: pode conter caminho/conteúdo
             res.status(status).json(
                 Object.assign(
                     {
@@ -500,7 +512,7 @@ function rota(fn) {
                         erro:
                             e instanceof ErroApp
                                 ? e.message
-                                : 'erro interno no plugin (veja o console do SillyTavern).',
+                                : 'internal plugin error (see the SillyTavern console).',
                     },
                     e instanceof ErroApp ? e.extra : {}
                 )
@@ -540,7 +552,7 @@ async function acharOriginal(dir) {
 }
 
 async function listarDocumentosLegados(personagem, { todosOsChats, chatId }) {
-    const base = path.join(caminhoDados('documentos'), slugSeguro(personagem, 'personagem'));
+    const base = path.join(caminhoDados('documentos'), slugSeguro(personagem, 'character'));
     async function lerPasta(dir, escopo, chat) {
         const itens = await fs.readdir(dir, { withFileTypes: true }).catch(() => []);
         const docs = [];
@@ -579,7 +591,7 @@ module.exports = {
         id: 'spade-fs',
         name: 'Spade FS',
         description:
-            'Disco do Spade v8: Biblioteca, memória, Descrição e backups, com escrita atômica e controle de versão. Só serve o Spade.',
+            'Spade v8 disk storage: Library, memory, character Description, and backups, with atomic writes and version control. For Spade only.',
     },
     init: async (router) => {
         const migracao = await migrarPastaAntiga();
@@ -596,24 +608,24 @@ module.exports = {
                         codigo: 'backups-publicos',
                         caminho,
                         mensagem:
-                            'Existe uma pasta _spade_backups dentro da pasta PÚBLICA da extensão (sobra da versão antiga). Ela pode conter cópias de documentos de RP e é alcançável por URL. Faça o backup do Spade (Exportar tudo) e depois mova ou apague essa pasta.',
+                            'A _spade_backups folder exists inside the PUBLIC extension folder (left over from the old version). It may contain copies of roleplay documents and is reachable by URL. Back up Spade (Export everything), then move or delete that folder.',
                     });
                 }
                 res.json({
                     ok: true,
                     plugin: 'spade-fs',
                     versao: VERSAO,
-                    pastaDados: DADOS_DIR,
-                    pastaBackups: BACKUPS_DIR,
-                    pastaAntiga: DADOS_DIR !== DADOS_ANTIGO && (await fs.stat(DADOS_ANTIGO).catch(() => null)) ? DADOS_ANTIGO : null,
+                    pastaDados: PASTA_DADOS_PUBLICA,
+                    pastaBackups: PASTA_BACKUPS_PUBLICA,
+                    pastaAntiga: DADOS_DIR !== DADOS_ANTIGO && (await fs.stat(DADOS_ANTIGO).catch(() => null)) ? 'spade-fs/_dados' : null,
                     migracao,
                     // Nunca inspeciona o conteúdo privado no endpoint de saúde.
-                    compatibilidade: '8.9.x + variantes 8.10.0',
+                    compatibilidade: '8.9.x + 8.10.0 variants',
                     tetoBytes: TETO_BYTES,
                     alertas,
                 });
             } catch (e) {
-                res.status(500).json({ ok: false, erro: 'falha ao checar a saúde do plugin.' });
+                res.status(500).json({ ok: false, erro: 'failed to check the plugin health.' });
             }
         });
 
@@ -629,7 +641,7 @@ module.exports = {
             rota(async ({ personagem, conteudo, ifVersion }) => {
                 const caminho = path.join(dirBiblioteca(personagem), 'indice.json');
                 return gravarJson({
-                    chave: 'biblioteca__' + slugSeguro(personagem, 'personagem') + '__indice.json',
+                    chave: 'biblioteca__' + slugSeguro(personagem, 'character') + '__indice.json',
                     caminho,
                     valor: conteudo,
                     ifVersion,
@@ -646,14 +658,14 @@ module.exports = {
         router.post(
             '/biblioteca/arquivo/criar',
             rota(async ({ personagem, id, original, extensao, meta }) => {
-                if (typeof original !== 'string') throw new ErroApp('o arquivo original precisa ser texto.');
-                if (!meta || typeof meta !== 'object') throw new ErroApp('faltam os metadados do arquivo.');
+                if (typeof original !== 'string') throw new ErroApp('the original file must be text.');
+                if (!meta || typeof meta !== 'object') throw new ErroApp('the file metadata is missing.');
                 const dir = dirArquivo(personagem, id);
                 const existente = await lerTexto(path.join(dir, 'meta.json'));
-                if (existente) throw new ErroApp('esse arquivo já existe.', 409, { jaExiste: true });
+                if (existente) throw new ErroApp('this file already exists.', 409, { jaExiste: true });
                 const ext = extensaoSegura(extensao);
                 const chaveBase =
-                    'biblioteca__' + slugSeguro(personagem, 'personagem') + '__' + slugSeguro(id, 'id do arquivo');
+                    'biblioteca__' + slugSeguro(personagem, 'character') + '__' + slugSeguro(id, 'file id');
                 // original primeiro: se algo falhar no meio, sobra um original sem meta.json,
                 // que a listagem ignora — nunca o contrário (meta apontando pra nada).
                 await gravar({
@@ -663,7 +675,7 @@ module.exports = {
                     forcar: true,
                 });
                 const metaFinal = Object.assign({}, meta, {
-                    id: slugSeguro(id, 'id do arquivo'),
+                    id: slugSeguro(id, 'file id'),
                     extensao: ext,
                     chars: original.length,
                 });
@@ -684,7 +696,7 @@ module.exports = {
                 const saida = { versoes: {} };
                 if (quer.includes('meta')) {
                     const m = await lerJson(path.join(dir, 'meta.json'));
-                    if (!m) throw new ErroApp('arquivo não encontrado.', 404);
+                    if (!m) throw new ErroApp('file not found.', 404);
                     saida.meta = m.valor;
                     saida.versoes.meta = m.versao;
                 }
@@ -695,7 +707,7 @@ module.exports = {
                 }
                 if (quer.includes('original')) {
                     const nome = await acharOriginal(dir);
-                    if (!nome) throw new ErroApp('o original deste arquivo não foi encontrado.', 404);
+                    if (!nome) throw new ErroApp('the original for this file was not found.', 404);
                     const o = await lerTexto(path.join(dir, nome));
                     saida.original = o.texto;
                     saida.versoes.original = o.versao;
@@ -707,18 +719,18 @@ module.exports = {
         router.post(
             '/biblioteca/arquivo/meta',
             rota(async ({ personagem, id, meta, ifVersion }) => {
-                if (!meta || typeof meta !== 'object') throw new ErroApp('faltam os metadados.');
+                if (!meta || typeof meta !== 'object') throw new ErroApp('metadata is missing.');
                 const dir = dirArquivo(personagem, id);
                 const chave =
                     'biblioteca__' +
-                    slugSeguro(personagem, 'personagem') +
+                    slugSeguro(personagem, 'character') +
                     '__' +
-                    slugSeguro(id, 'id do arquivo') +
+                    slugSeguro(id, 'file id') +
                     '__meta.json';
                 return gravarJson({
                     chave,
                     caminho: path.join(dir, 'meta.json'),
-                    valor: Object.assign({}, meta, { id: slugSeguro(id, 'id do arquivo') }),
+                    valor: Object.assign({}, meta, { id: slugSeguro(id, 'file id') }),
                     ifVersion,
                 });
             })
@@ -728,12 +740,12 @@ module.exports = {
             '/biblioteca/arquivo/nota',
             rota(async ({ personagem, id, nota, ifVersion }) => {
                 const dir = dirArquivo(personagem, id);
-                if (!(await lerTexto(path.join(dir, 'meta.json')))) throw new ErroApp('arquivo não encontrado.', 404);
+                if (!(await lerTexto(path.join(dir, 'meta.json')))) throw new ErroApp('file not found.', 404);
                 const chave =
                     'biblioteca__' +
-                    slugSeguro(personagem, 'personagem') +
+                    slugSeguro(personagem, 'character') +
                     '__' +
-                    slugSeguro(id, 'id do arquivo') +
+                    slugSeguro(id, 'file id') +
                     '__nota.json';
                 return gravarJson({ chave, caminho: path.join(dir, 'nota.json'), valor: nota, ifVersion });
             })
@@ -742,15 +754,15 @@ module.exports = {
         router.post(
             '/biblioteca/arquivo/original',
             rota(async ({ personagem, id, original, extensao, ifVersion }) => {
-                if (typeof original !== 'string') throw new ErroApp('o arquivo original precisa ser texto.');
+                if (typeof original !== 'string') throw new ErroApp('the original file must be text.');
                 const dir = dirArquivo(personagem, id);
                 const nome = await acharOriginal(dir);
-                if (!nome) throw new ErroApp('arquivo não encontrado.', 404);
+                if (!nome) throw new ErroApp('file not found.', 404);
                 const chave =
                     'biblioteca__' +
-                    slugSeguro(personagem, 'personagem') +
+                    slugSeguro(personagem, 'character') +
                     '__' +
-                    slugSeguro(id, 'id do arquivo') +
+                    slugSeguro(id, 'file id') +
                     '__original';
                 return gravar({ chave, caminho: path.join(dir, nome), texto: original, ifVersion });
             })
@@ -759,15 +771,15 @@ module.exports = {
         router.post(
             '/biblioteca/arquivo/mover',
             rota(async ({ personagem, id, pastaId, ifVersion }) => {
-                if (typeof pastaId !== 'string' || !pastaId) throw new ErroApp('faltou a pasta de destino.');
+                if (typeof pastaId !== 'string' || !pastaId) throw new ErroApp('the destination folder is missing.');
                 const caminho = path.join(dirArquivo(personagem, id), 'meta.json');
                 const atual = await lerJson(caminho);
-                if (!atual) throw new ErroApp('arquivo não encontrado.', 404);
+                if (!atual) throw new ErroApp('file not found.', 404);
                 const chave =
                     'biblioteca__' +
-                    slugSeguro(personagem, 'personagem') +
+                    slugSeguro(personagem, 'character') +
                     '__' +
-                    slugSeguro(id, 'id do arquivo') +
+                    slugSeguro(id, 'file id') +
                     '__meta.json';
                 return gravarJson({
                     chave,
@@ -782,13 +794,13 @@ module.exports = {
             '/biblioteca/arquivo/apagar',
             rota(async ({ personagem, id }) => {
                 const dir = dirArquivo(personagem, id);
-                if (!(await lerTexto(path.join(dir, 'meta.json')))) throw new ErroApp('arquivo não encontrado.', 404);
+                if (!(await lerTexto(path.join(dir, 'meta.json')))) throw new ErroApp('file not found.', 404);
                 // apagar também vira backup: a pasta inteira (original + meta + nota) é copiada antes
                 const carimbo = new Date().toISOString().replace(/[:.]/g, '-');
                 const destino = path.join(
                     BACKUPS_DIR,
                     'apagados',
-                    slugSeguro(personagem, 'personagem') + '__' + slugSeguro(id, 'id do arquivo') + '.' + carimbo
+                    slugSeguro(personagem, 'character') + '__' + slugSeguro(id, 'file id') + '.' + carimbo
                 );
                 await copiarDir(dir, destino);
                 await removerDir(dir);
@@ -809,7 +821,7 @@ module.exports = {
                 const caminho = caminhoMemoria(personagem, chatId, nome);
                 const chave =
                     'memoria__' +
-                    slugSeguro(personagem, 'personagem') +
+                    slugSeguro(personagem, 'character') +
                     (nome === 'conexoes' ? '' : '__' + slugSeguro(chatId, 'chatId')) +
                     '__' +
                     nome +
@@ -827,7 +839,7 @@ module.exports = {
             '/estado/escrever',
             rota(async ({ personagem, nome, conteudo, ifVersion }) =>
                 gravarJson({
-                    chave: 'estado__' + slugSeguro(personagem, 'personagem') + '__' + slugSeguro(nome, 'nome do estado') + '.json',
+                    chave: 'estado__' + slugSeguro(personagem, 'character') + '__' + slugSeguro(nome, 'state name') + '.json',
                     caminho: caminhoEstado(personagem, nome),
                     valor: conteudo,
                     ifVersion,
@@ -838,7 +850,7 @@ module.exports = {
         router.post(
             '/estado/listar',
             rota(async ({ personagem }) => {
-                const dir = caminhoDados('estado', slugSeguro(personagem, 'personagem'));
+                const dir = caminhoDados('estado', slugSeguro(personagem, 'character'));
                 const nomes = (await fs.readdir(dir).catch(() => [])).filter((f) => f.endsWith('.json')).map((f) => f.slice(0, -5));
                 return { nomes };
             })
@@ -853,7 +865,7 @@ module.exports = {
             '/descricao/escrever',
             rota(async ({ personagem, conteudo, ifVersion }) =>
                 gravarJson({
-                    chave: 'descricao__' + slugSeguro(personagem, 'personagem') + '.json',
+                    chave: 'descricao__' + slugSeguro(personagem, 'character') + '.json',
                     caminho: caminhoDescricao(personagem),
                     valor: conteudo,
                     ifVersion,
@@ -867,7 +879,7 @@ module.exports = {
             rota(async ({ rotulo }) => {
                 const carimbo = new Date().toISOString().replace(/[:.]/g, '-');
                 const nome =
-                    'dados-' + carimbo + (rotulo ? '-' + slugSeguro(String(rotulo), 'rótulo').slice(0, 30) : '');
+                    'dados-' + carimbo + (rotulo ? '-' + slugSeguro(String(rotulo), 'label').slice(0, 30) : '');
                 const destino = path.join(BACKUPS_DIR, nome);
                 const tmp = destino + '.copiando-' + process.pid;
                 try {
@@ -901,11 +913,11 @@ module.exports = {
             '/backup/restaurar',
             rota(async ({ nome, confirmar }) => {
                 if (confirmar !== true)
-                    throw new ErroApp('restaurar substitui os dados atuais: confirme explicitamente.');
+                    throw new ErroApp('restoring replaces the current data: confirm explicitly.');
                 if (typeof nome !== 'string' || !/^(dados|pre-restauracao)-[A-Za-z0-9._-]+$/.test(nome))
-                    throw new ErroApp('nome de backup inválido.');
+                    throw new ErroApp('invalid backup name.');
                 const origem = dentroDe(BACKUPS_DIR, path.join(BACKUPS_DIR, nome));
-                if (!(await fs.stat(origem).catch(() => null))) throw new ErroApp('backup não encontrado.', 404);
+                if (!(await fs.stat(origem).catch(() => null))) throw new ErroApp('backup not found.', 404);
                 // Restauração ATÔMICA: primeiro valida uma cópia completa, depois
                 // troca o diretório por rename. Se falhar, volta o original.
                 const carimbo = new Date().toISOString().replace(/[:.]/g, '-');
@@ -951,11 +963,11 @@ module.exports = {
         router.post(
             '/documento/ler',
             rota(async ({ personagem, slug, chatId }) => {
-                const base = path.join(caminhoDados('documentos'), slugSeguro(personagem, 'personagem'));
+                const base = path.join(caminhoDados('documentos'), slugSeguro(personagem, 'character'));
                 const dir = chatId ? path.join(base, '_chats', slugSeguro(chatId, 'chatId')) : base;
                 const caminho = dentroDe(DADOS_DIR, path.join(dir, slugSeguro(slug, 'slug') + '.md'));
                 const lido = await lerTexto(caminho);
-                if (!lido) throw new ErroApp('documento não encontrado.', 404);
+                if (!lido) throw new ErroApp('document not found.', 404);
                 const { meta, corpo } = separarFrontmatter(lido.texto);
                 return {
                     slug: slugSeguro(slug, 'slug'),
@@ -973,7 +985,7 @@ module.exports = {
             })
         );
 
-        console.log('[spade-fs] v' + VERSAO + ' carregado — dados em ' + DADOS_DIR);
+        console.log('[spade-fs] v' + VERSAO + ' loaded.');
     },
     exit: async () => {},
 };

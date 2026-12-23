@@ -1,6 +1,6 @@
 {
     "name": "spade-fs",
-    "version": "2.3.0",
-    "description": "Disco do Spade v8: guarda a Biblioteca (arquivos, notas, pastas), a memória, a Descrição e os backups, com escrita segura. Não edita mais o código da extensão.",
+    "version": "2.3.1",
+    "description": "Spade v8 disk storage: stores the Library (files, notes, folders), memory, character Description, and backups, with safe writes. It no longer edits the extension code.",
     "main": "index.js"
 }

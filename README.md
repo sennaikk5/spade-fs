@@ -1,0 +1,40 @@
+# spade-fs
+
+Optional disk-storage server plugin for the [Spade SillyTavern extension](https://github.com/sennaikk5/spade).
+
+Without this plugin, Spade data lives only in the browser. With it, Library files, memory, Description, settings mirror, and backups can be stored on SillyTavern's disk under `SillyTavern/data/_spade-fs/`.
+
+## Install
+
+1. Copy `index.js` and `package.json` to:
+
+   ```text
+   SillyTavern/plugins/spade-fs/
+   ```
+
+2. In `SillyTavern/config.yaml`, set:
+
+   ```yaml
+   enableServerPlugins: true
+   ```
+
+3. Restart SillyTavern.
+4. Confirm the terminal shows:
+
+   ```text
+   [spade-fs] v2.3.1 loaded
+   ```
+
+Keep plugin backups outside `SillyTavern/plugins/`; otherwise SillyTavern may load an old copy too.
+
+## Update
+
+Replace `index.js` and `package.json`, then restart SillyTavern. Do not delete `SillyTavern/data/_spade-fs/` during an update.
+
+## Security
+
+Server plugins run with access to your machine. Only install plugins you trust and have inspected. Terminal and API messages are in English and are designed not to print your full data path, file contents, or API key.
+
+## Uninstall
+
+Remove `SillyTavern/plugins/spade-fs/` and restart SillyTavern. Delete `SillyTavern/data/_spade-fs/` only if you no longer want Spade's stored files, memory, and backups.
