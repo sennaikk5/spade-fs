@@ -38,3 +38,7 @@ Server plugins run with access to your machine. Only install plugins you trust a
 ## Uninstall
 
 Remove `SillyTavern/plugins/spade-fs/` and restart SillyTavern. Delete `SillyTavern/data/_spade-fs/` only if you no longer want Spade's stored files, memory, and backups.
+
+## License
+
+No license has been granted yet. The repository is public for beta testing and feedback; reuse or redistribution requires the author's permission.
