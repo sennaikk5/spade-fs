@@ -6,20 +6,30 @@ Without this plugin, Spade data lives only in the browser. With it, Library file
 
 ## Install
 
-1. Copy `index.js` and `package.json` to:
+This is a SillyTavern **server plugin**, not a browser extension. Do not install it through the Extensions screen. For a new Spade installation, install this plugin first, restart SillyTavern, and then install the Spade extension. The extension can run without this plugin, but then its data stays only in the browser.
+
+1. On GitHub, choose **Code → Download ZIP** and extract the archive.
+2. Create this folder if it does not exist:
 
    ```text
    SillyTavern/plugins/spade-fs/
    ```
 
-2. In `SillyTavern/config.yaml`, set:
+3. Copy only `index.js` and `package.json` from the extracted archive into that folder:
+
+   ```text
+   SillyTavern/plugins/spade-fs/index.js
+   SillyTavern/plugins/spade-fs/package.json
+   ```
+
+4. In `SillyTavern/config.yaml`, set:
 
    ```yaml
    enableServerPlugins: true
    ```
 
-3. Restart SillyTavern.
-4. Confirm the terminal shows:
+5. Restart SillyTavern.
+6. Confirm the terminal shows:
 
    ```text
    [spade-fs] v2.3.1 loaded
